@@ -361,23 +361,7 @@ const THEMES_DIR    = 'snowify/themes';
 const MKT_META_FILE = 'snowify/themes/marketplace.json';
 
 async function scanThemes() {
-  // Capacitor Android may report an error when mkdir is called for an
-  // existing directory, even with recursive:true. Check first to keep
-  // repeated app launches free of noisy OS-PLUG-FILE-0010 errors.
-  try {
-    await Filesystem.stat({ path: THEMES_DIR, directory: DATA_DIR });
-  } catch (_) {
-    try {
-      await Filesystem.mkdir({ path: THEMES_DIR, directory: DATA_DIR, recursive: true });
-    } catch (error) {
-      // Another concurrent scan may have created it after stat().
-      try {
-        await Filesystem.stat({ path: THEMES_DIR, directory: DATA_DIR });
-      } catch (_) {
-        throw error;
-      }
-    }
-  }
+  try { await Filesystem.mkdir({ path: THEMES_DIR, directory: DATA_DIR, recursive: true }); } catch (_) {}
   const files = await fsList(THEMES_DIR);
   return files
     .filter(f => (f.name || f).endsWith('.css'))

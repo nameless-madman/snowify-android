@@ -1098,8 +1098,36 @@ async function requestPlayerData(playerClient, videoId) {
 }
 
 async function fetchPlayerData(videoId) {
-  const androidVrClient = PLAYER_CLIENTS.find((client) => client.name === 'ANDROID_VR') || PLAYER_CLIENTS[0];
-  return requestPlayerData(androidVrClient, videoId);
+  // Try the configured official InnerTube client profiles in order. The old
+  // implementation always selected ANDROID_VR, so the documented fallback
+  // profiles (ANDROID and IOS) were never attempted.
+  let lastResponse = null;
+  let lastError = null;
+
+  for (const playerClient of PLAYER_CLIENTS) {
+    try {
+      const response = await requestPlayerData(playerClient, videoId);
+      lastResponse = response;
+      const status = response?.playabilityStatus?.status;
+
+      if (status === 'OK' && response?.streamingData) {
+        return response;
+      }
+
+      console.warn(
+        `[YTM] Player client ${playerClient.name} returned status: ${status || 'UNKNOWN'}`
+      );
+    } catch (error) {
+      lastError = error;
+      console.warn(`[YTM] Player client ${playerClient.name} request failed:`, error);
+    }
+  }
+
+  // Return the final server response so getStreamUrl can report the actual
+  // playability status (for example LOGIN_REQUIRED) to the UI.
+  if (lastResponse) return lastResponse;
+  if (lastError) throw lastError;
+  throw new Error('All configured YouTube player clients failed');
 }
 
 async function fetchPipedStreams(videoId) {
@@ -1193,15 +1221,8 @@ export async function getStreamUrl(videoUrl, quality = 'bestaudio') {
     if (muxed.length) return appendCpn(muxed[0].url, cpn);
   }
 
-  const playability = data?.playabilityStatus;
-  console.error('[YTM] Player response:', JSON.stringify(playability));
-  if (playability?.status === 'LOGIN_REQUIRED') {
-    throw new Error(
-      `YouTube requires account or anti-bot verification: ${playability?.reason || 'LOGIN_REQUIRED'}. ` +
-      'Snowify account sign-in is separate from YouTube sign-in.'
-    );
-  }
-  throw new Error(`No stream URLs found (status: ${playability?.status || 'UNKNOWN'})`);
+  console.error('[YTM] Player response:', JSON.stringify(data?.playabilityStatus));
+  throw new Error(`No stream URLs found (status: ${data?.playabilityStatus?.status})`);
 }
 
 // ─── Video stream URL ────────────────────────────────────────────────────
