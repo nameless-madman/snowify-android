@@ -8,7 +8,11 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import androidx.activity.result.ActivityResult;
+import android.app.Activity;
+import android.content.Intent;
 import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 import com.yausername.youtubedl_android.YoutubeDLResponse;
@@ -173,6 +177,34 @@ public class YtDlpPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void loginYouTube(PluginCall call) {
+        Intent intent = new Intent(getContext(), YtLoginActivity.class);
+        startActivityForResult(call, intent, "onLoginResult");
+    }
+
+    @ActivityCallback
+    private void onLoginResult(PluginCall call, ActivityResult result) {
+        JSObject r = new JSObject();
+        r.put("loggedIn", result != null && result.getResultCode() == Activity.RESULT_OK
+            && YtLoginActivity.cookieFile(getContext()).exists());
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void cookieStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("hasCookies", YtLoginActivity.cookieFile(getContext()).exists());
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void clearCookies(PluginCall call) {
+        YtLoginActivity.cookieFile(getContext()).delete();
+        android.webkit.CookieManager.getInstance().removeAllCookies(null);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void resolve(PluginCall call) {
         final String videoId = call.getString("videoId");
         final String format = call.getString("format", "bestaudio[ext=m4a]/bestaudio/best");
@@ -197,48 +229,59 @@ public class YtDlpPlugin extends Plugin {
         //noinspection ResultOfMethodCallIgnored
         cacheDir.mkdirs();
 
-        String lastError = "unknown error";
+        File cookies = YtLoginActivity.cookieFile(getContext());
+        boolean haveCookies = cookies.exists();
+        StringBuilder diag = new StringBuilder();
         boolean updatedAfterFailure = false;
 
         for (int round = 0; round < 2; round++) {
-            for (String[] attempt : ATTEMPTS) {
-                String label = attempt[0];
-                String extractorArgs = attempt[1];
-                try {
-                    YoutubeDLRequest req = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);
-                    req.addOption("--dump-json");
-                    req.addOption("--no-playlist");
-                    req.addOption("--no-warnings");
-                    req.addOption("--no-check-certificates");
-                    req.addOption("--socket-timeout", "15");
-                    req.addOption("--cache-dir", cacheDir.getAbsolutePath());
-                    req.addOption("-f", format);
-                    if (extractorArgs != null) req.addOption("--extractor-args", extractorArgs);
+            // With cookies, try authenticated attempts first (this is what beats the bot check),
+            // then anonymous clients that do not need cookies.
+            for (int pass = 0; pass < (haveCookies ? 2 : 1); pass++) {
+                boolean useCookies = haveCookies && pass == 0;
+                for (String[] attempt : ATTEMPTS) {
+                    String label = attempt[0] + (useCookies ? "+cookies" : "");
+                    String extractorArgs = attempt[1];
+                    try {
+                        YoutubeDLRequest req = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);
+                        req.addOption("--dump-json");
+                        req.addOption("--no-playlist");
+                        req.addOption("--no-warnings");
+                        req.addOption("--no-check-certificates");
+                        req.addOption("--socket-timeout", "15");
+                        req.addOption("--cache-dir", cacheDir.getAbsolutePath());
+                        req.addOption("-f", format);
+                        if (useCookies) req.addOption("--cookies", cookies.getAbsolutePath());
+                        if (extractorArgs != null) req.addOption("--extractor-args", extractorArgs);
 
-                    YoutubeDLResponse resp = execute(req);
-                    JSONObject json = parseLastJson(resp.getOut());
-                    if (json == null) throw new IllegalStateException("empty yt-dlp output");
+                        YoutubeDLResponse resp = execute(req);
+                        JSONObject json = parseLastJson(resp.getOut());
+                        if (json == null) throw new IllegalStateException("empty yt-dlp output");
 
-                    String url = json.optString("url", "");
-                    if (url.isEmpty()) throw new IllegalStateException("yt-dlp returned no url");
+                        String url = json.optString("url", "");
+                        if (url.isEmpty()) throw new IllegalStateException("yt-dlp returned no url");
 
-                    String ua = null;
-                    JSONObject headers = json.optJSONObject("http_headers");
-                    if (headers != null) ua = headers.optString("User-Agent", null);
-                    if (ua != null && !ua.isEmpty()) MainActivity.streamUserAgent = ua;
+                        String ua = null;
+                        JSONObject headers = json.optJSONObject("http_headers");
+                        if (headers != null) ua = headers.optString("User-Agent", null);
+                        if (ua != null && !ua.isEmpty()) MainActivity.streamUserAgent = ua;
 
-                    JSObject out = new JSObject();
-                    out.put("url", url);
-                    out.put("userAgent", ua);
-                    out.put("ext", json.optString("ext", ""));
-                    out.put("abr", json.optDouble("abr", 0));
-                    out.put("height", json.optInt("height", 0));
-                    out.put("client", label);
-                    Log.i(TAG, "resolved " + videoId + " via " + label);
-                    return out;
-                } catch (Throwable t) {
-                    lastError = t.getMessage() != null ? t.getMessage() : t.toString();
-                    Log.w(TAG, "attempt " + label + " failed: " + lastError);
+                        JSObject out = new JSObject();
+                        out.put("url", url);
+                        out.put("userAgent", ua);
+                        out.put("ext", json.optString("ext", ""));
+                        out.put("abr", json.optDouble("abr", 0));
+                        out.put("height", json.optInt("height", 0));
+                        out.put("client", label);
+                        Log.i(TAG, "resolved " + videoId + " via " + label);
+                        return out;
+                    } catch (Throwable t) {
+                        String msg = t.getMessage() != null ? t.getMessage() : t.toString();
+                        Log.w(TAG, "attempt " + label + " failed: " + msg);
+                        String shortMsg = msg.replaceAll("\\s+", " ");
+                        if (shortMsg.length() > 160) shortMsg = shortMsg.substring(0, 160);
+                        diag.append("[").append(label).append("] ").append(shortMsg).append(" | ");
+                    }
                 }
             }
             // Every client failed: yt-dlp itself may be outdated. Force an update once and retry.
@@ -249,7 +292,17 @@ public class YtDlpPlugin extends Plugin {
                 break;
             }
         }
-        throw new Exception("yt-dlp: " + lastError);
+        throw new Exception("yt-dlp (cookies=" + haveCookies + ", ver=" + ytDlpVersion() + "): " + diag);
+    }
+
+    private String ytDlpVersion() {
+        try {
+            Object v = YoutubeDL.getInstance().getClass().getMethod("version", Context.class)
+                .invoke(YoutubeDL.getInstance(), getContext().getApplicationContext());
+            return String.valueOf(v);
+        } catch (Throwable t) {
+            return "?";
+        }
     }
 
     private static JSONObject parseLastJson(String out) {

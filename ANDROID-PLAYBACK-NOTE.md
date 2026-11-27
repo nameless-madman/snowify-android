@@ -20,3 +20,11 @@ Desktop Snowify resolves streams with the yt-dlp binary. Android now does the sa
 - `ytm-client.js` calls the plugin first; the old InnerTube + Piped/Invidious path stays as a fallback.
 - ExoPlayer uses the User-Agent yt-dlp reported for the resolved URL (`MainActivity.streamUserAgent`).
 - First launch needs internet: python is unpacked (a few seconds) and yt-dlp is updated before the first track plays.
+
+## YouTube sign-in (cookies) for the bot check
+yt-dlp on the phone answers "Sign in to confirm you're not a bot" when YouTube flags the IP/session.
+- On that error the app offers a one-time YouTube login (`YtLoginActivity`, a WebView). On "Готово" the session cookies are exported in Netscape format to `files/ytdlp-cookies.txt`.
+- `YtDlpPlugin` then passes `--cookies` and tries authenticated attempts first; anonymous clients stay as a fallback.
+- JS API: `window.snowify.youtubeLogin()` / `window.snowify.youtubeLogout()`.
+- Use a secondary Google account.
+- Errors from the plugin now include the yt-dlp version and each client's error, for diagnostics.

@@ -867,6 +867,8 @@ export function installMobileBridge() {
     charts:             async ()           => proxifyArtworkUrls(await ytm.charts()),
     browseMood:         async (bid, params) => proxifyArtworkUrls(await ytm.browseMood(bid, params)),
     setCountry:         () => Promise.resolve(true),
+    youtubeLogin:       () => ytm.youtubeLogin(),
+    youtubeLogout:      () => ytm.youtubeLogout(),
 
     // Caching: no-ops (no yt-dlp cache on mobile)
     downloadAudio:    () => Promise.resolve(null),

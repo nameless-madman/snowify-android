@@ -17,10 +17,45 @@ import { nativeGetJson, nativeRequest } from './native-http.js';
 const YtDlp = registerPlugin('YtDlp');
 const hasNativeYtDlp = () => Capacitor.getPlatform() === 'android';
 
-async function ytdlpResolve(videoId, format) {
+let _loginPrompted = false;
+
+async function ytdlpResolveOnce(videoId, format) {
   const r = await YtDlp.resolve({ videoId, format });
   if (!r?.url) throw new Error('yt-dlp returned no url');
   return r;
+}
+
+// Resolves via yt-dlp. If YouTube demands sign-in (bot check), offers a one-time
+// YouTube login (WebView -> cookies for yt-dlp) and retries.
+async function ytdlpResolve(videoId, format) {
+  try {
+    return await ytdlpResolveOnce(videoId, format);
+  } catch (err) {
+    const msg = String(err?.message || err);
+    const botCheck = /not a bot|sign in|login_required|cookies/i.test(msg);
+    if (!botCheck || _loginPrompted) throw err;
+    _loginPrompted = true;
+    try {
+      const st = await YtDlp.cookieStatus();
+      const hint = st?.hasCookies
+        ? 'Сохранённая сессия YouTube не помогла. Войти заново?'
+        : 'YouTube требует вход, чтобы подтвердить, что вы не бот. Войти в аккаунт YouTube сейчас? (лучше использовать запасной аккаунт)';
+      if (!window.confirm(hint)) throw err;
+      const res = await YtDlp.loginYouTube();
+      if (!res?.loggedIn) throw err;
+      return await ytdlpResolveOnce(videoId, format);
+    } catch (e2) {
+      throw e2 === undefined ? err : e2;
+    }
+  }
+}
+
+export async function youtubeLogin() {
+  _loginPrompted = true;
+  return YtDlp.loginYouTube();
+}
+export async function youtubeLogout() {
+  return YtDlp.clearCookies();
 }
 
 // ─── InnerTube session state ───────────────────────────────────────────────
