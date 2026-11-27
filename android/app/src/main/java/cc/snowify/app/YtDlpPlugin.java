@@ -87,7 +87,7 @@ public class YtDlpPlugin extends Plugin {
             Object[] args = new Object[types.length];
             args[0] = ctx;
             for (int i = 1; i < types.length; i++) {
-                args[i] = defaultChannel(types[i]);
+                args[i] = types[i].isPrimitive() ? defaultFor(types[i]) : defaultChannel(types[i]);
             }
             Object status = target.invoke(yt, args);
             Log.i(TAG, "yt-dlp update status: " + status);
@@ -127,8 +127,11 @@ public class YtDlpPlugin extends Plugin {
             if (target == null || p.length > target.getParameterTypes().length) target = m;
         }
         if (target == null) throw new IllegalStateException("YoutubeDL.execute not found");
-        Object[] args = new Object[target.getParameterTypes().length];
+        Class<?>[] ptypes = target.getParameterTypes();
+        Object[] args = new Object[ptypes.length];
         args[0] = request;
+        for (int i = 1; i < ptypes.length; i++) args[i] = defaultFor(ptypes[i]);
+        Log.d(TAG, "execute signature: " + target);
         try {
             return (YoutubeDLResponse) target.invoke(yt, args);
         } catch (java.lang.reflect.InvocationTargetException e) {
@@ -136,6 +139,20 @@ public class YtDlpPlugin extends Plugin {
             if (c instanceof Exception) throw (Exception) c;
             throw e;
         }
+    }
+
+    /** Neutral default for a reflected parameter: false/0 for primitives, null for objects. */
+    private static Object defaultFor(Class<?> t) {
+        if (!t.isPrimitive()) return null;
+        if (t == boolean.class) return Boolean.FALSE;
+        if (t == char.class) return (char) 0;
+        if (t == byte.class) return (byte) 0;
+        if (t == short.class) return (short) 0;
+        if (t == int.class) return 0;
+        if (t == long.class) return 0L;
+        if (t == float.class) return 0f;
+        if (t == double.class) return 0d;
+        return null;
     }
 
     // ─── Plugin methods ──────────────────────────────────────────────────
