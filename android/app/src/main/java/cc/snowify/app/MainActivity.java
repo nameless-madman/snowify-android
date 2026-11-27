@@ -22,9 +22,13 @@ public class MainActivity extends BridgeActivity {
         "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
         "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
+    /** User-Agent ExoPlayer uses for the stream URL resolved most recently (set by YtDlpPlugin). */
+    static volatile String streamUserAgent = VR_USER_AGENT;
+
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(MobilePlayerPlugin.class);
+        registerPlugin(YtDlpPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Start PlaybackService early so ExoPlayer + MediaSession are ready

@@ -10,7 +10,18 @@
  *   on plain ANDROID or iOS without any public proxy fallback.
  */
 
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { nativeGetJson, nativeRequest } from './native-http.js';
+
+// Native yt-dlp (Android only) — the mobile analogue of the desktop yt-dlp binary.
+const YtDlp = registerPlugin('YtDlp');
+const hasNativeYtDlp = () => Capacitor.getPlatform() === 'android';
+
+async function ytdlpResolve(videoId, format) {
+  const r = await YtDlp.resolve({ videoId, format });
+  if (!r?.url) throw new Error('yt-dlp returned no url');
+  return r;
+}
 
 // ─── InnerTube session state ───────────────────────────────────────────────
 
@@ -30,6 +41,54 @@ function generateCpn() {
 
 const PLAYER_CLIENTS = [
   {
+    name: 'ANDROID_VR',
+    clientNameId: '28',
+    apiUrl: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    client: {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.71.26',
+      deviceMake: 'Oculus',
+      deviceModel: 'Quest 3',
+      androidSdkVersion: 32,
+      osName: 'Android',
+      osVersion: '12L',
+      hl: 'en',
+      gl: 'US',
+      userAgent: 'com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    },
+  },
+  {
+    name: 'ANDROID_MUSIC',
+    clientNameId: '21',
+    apiUrl: 'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+    client: {
+      clientName: 'ANDROID_MUSIC',
+      clientVersion: '7.27.52',
+      androidSdkVersion: 34,
+      osName: 'Android',
+      osVersion: '14',
+      hl: 'en',
+      gl: 'US',
+      userAgent: 'com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14; en_US) gzip',
+    },
+  },
+  {
+    name: 'IOS',
+    clientNameId: '5',
+    apiUrl: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    client: {
+      clientName: 'iOS',
+      clientVersion: '21.01.04',
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      osName: 'iPhone',
+      osVersion: '18.2.1.22C161',
+      hl: 'en',
+      gl: 'US',
+      userAgent: 'com.google.ios.youtube/21.01.04 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)',
+    },
+  },
+  {
     name: 'ANDROID',
     clientNameId: '3',
     apiUrl: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -43,39 +102,6 @@ const PLAYER_CLIENTS = [
       hl: 'en',
       gl: 'US',
       userAgent: 'com.google.android.youtube/21.03.36(Linux; U; Android 16; en_US; SM-S908E Build/TP1A.220624.014) gzip',
-    },
-  },
-  {
-    name: 'IOS',
-    clientNameId: '5',
-    apiUrl: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-    client: {
-      clientName: 'iOS',
-      clientVersion: '21.01.04',
-      deviceMake: 'Apple',
-      deviceModel: 'iPhone16,2',
-      osName: 'iPhone',
-      osVersion: '18.2.1',
-      hl: 'en',
-      gl: 'US',
-      userAgent: 'com.google.ios.youtube/21.01.04 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X)',
-    },
-  },
-  {
-    name: 'ANDROID_VR',
-    clientNameId: '28',
-    apiUrl: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-    client: {
-      clientName: 'ANDROID_VR',
-      clientVersion: '1.65.10',
-      deviceMake: 'Oculus',
-      deviceModel: 'Quest 3',
-      androidSdkVersion: 32,
-      osName: 'Android',
-      osVersion: '12L',
-      hl: 'en',
-      gl: 'US',
-      userAgent: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
     },
   },
 ];
@@ -1064,15 +1090,49 @@ function parseWatchRenderer(r, videoId) {
 
 // ─── Stream URL extraction ────────────────────────────────────────────────
 
+// Obtain a fresh anonymous visitorData. Without it YouTube treats every request
+// as a brand-new, suspicious session and answers "Sign in to confirm you're not a bot".
+async function ensureVisitorData(force = false) {
+  if (_visitorData && !force) return _visitorData;
+  const webContext = {
+    client: {
+      clientName: 'WEB_REMIX',
+      clientVersion: '1.20241231.01.00',
+      hl: 'en',
+      gl: 'US',
+    },
+  };
+  const attempts = [
+    'https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false',
+    'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false',
+  ];
+  for (const url of attempts) {
+    try {
+      const res = await nativeJsonRequest(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ context: webContext }),
+      });
+      const vd = res?.responseContext?.visitorData;
+      if (vd) { _visitorData = vd; return vd; }
+    } catch (_) {}
+  }
+  try {
+    const res = await musicRequest('browse', { browseId: 'FEmusic_home' });
+    const vd = res?.responseContext?.visitorData;
+    if (vd) _visitorData = vd;
+  } catch (_) {}
+  return _visitorData;
+}
+
 async function requestPlayerData(playerClient, videoId) {
+  // Native YouTube apps never send Origin/Referer; sending them next to an
+  // app User-Agent is an easy bot signal, so they are intentionally omitted.
   return nativeJsonRequest(playerClient.apiUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Origin: 'https://www.youtube.com',
-      Referer: 'https://www.youtube.com/',
-      'X-Origin': 'https://www.youtube.com',
+      Accept: '*/*',
       'X-YouTube-Client-Name': playerClient.clientNameId,
       'X-YouTube-Client-Version': playerClient.client.clientVersion,
       'User-Agent': playerClient.client.userAgent,
@@ -1084,6 +1144,8 @@ async function requestPlayerData(playerClient, videoId) {
           ...playerClient.client,
           ...(_visitorData ? { visitorData: _visitorData } : {}),
         },
+        user: { lockedSafetyMode: false },
+        request: { useSsl: true },
       },
       videoId,
       contentCheckOk: true,
@@ -1097,46 +1159,98 @@ async function requestPlayerData(playerClient, videoId) {
   });
 }
 
-async function fetchPlayerData(videoId) {
-  // Try the configured official InnerTube client profiles in order. The old
-  // implementation always selected ANDROID_VR, so the documented fallback
-  // profiles (ANDROID and IOS) were never attempted.
+async function runPlayerClients(videoId) {
   let lastResponse = null;
   let lastError = null;
-
   for (const playerClient of PLAYER_CLIENTS) {
     try {
       const response = await requestPlayerData(playerClient, videoId);
       lastResponse = response;
       const status = response?.playabilityStatus?.status;
-
-      if (status === 'OK' && response?.streamingData) {
-        return response;
-      }
-
-      console.warn(
-        `[YTM] Player client ${playerClient.name} returned status: ${status || 'UNKNOWN'}`
-      );
+      if (status === 'OK' && response?.streamingData) return { response, ok: true };
+      console.warn(`[YTM] Player client ${playerClient.name} returned status: ${status || 'UNKNOWN'}`);
     } catch (error) {
       lastError = error;
       console.warn(`[YTM] Player client ${playerClient.name} request failed:`, error);
     }
   }
+  return { response: lastResponse, error: lastError, ok: false };
+}
 
-  // Return the final server response so getStreamUrl can report the actual
-  // playability status (for example LOGIN_REQUIRED) to the UI.
-  if (lastResponse) return lastResponse;
-  if (lastError) throw lastError;
+async function fetchPlayerData(videoId) {
+  await ensureVisitorData();
+  let result = await runPlayerClients(videoId);
+  if (result.ok) return result.response;
+
+  // Bot check: throw away the (flagged) anonymous session and retry once with a new one.
+  if (result.response?.playabilityStatus?.status === 'LOGIN_REQUIRED') {
+    _cookieJar.clear();
+    _visitorData = null;
+    await ensureVisitorData(true);
+    result = await runPlayerClients(videoId);
+    if (result.ok) return result.response;
+  }
+  if (result.response) return result.response;
+  if (result.error) throw result.error;
   throw new Error('All configured YouTube player clients failed');
 }
 
-async function fetchPipedStreams(videoId) {
-  try {
-    return await nativeGetJson(`https://pipedapi.kavin.rocks/streams/${videoId}`);
-  } catch (error) {
-    console.error('[YTM] Piped API failed:', error);
-    return null;
-  }
+// ─── Third-party fallbacks (used when YouTube blocks every direct client) ──
+
+const PIPED_INSTANCES = [
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+  'https://api.piped.private.coffee',
+  'https://pipedapi.leptons.xyz',
+];
+const INVIDIOUS_INSTANCES = [
+  'https://inv.nadeko.net',
+  'https://yewtu.be',
+  'https://invidious.nerdvpn.de',
+  'https://invidious.privacyredirect.com',
+];
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+  ]);
+}
+
+async function firstSuccess(tasks) {
+  // Resolves with the first task that yields a non-empty array.
+  return new Promise((resolve) => {
+    let pending = tasks.length;
+    if (!pending) return resolve([]);
+    for (const task of tasks) {
+      task().then((r) => {
+        if (Array.isArray(r) && r.length) resolve(r);
+      }).catch(() => {}).finally(() => {
+        if (--pending === 0) resolve([]);
+      });
+    }
+  });
+}
+
+async function fetchFallbackAudioFormats(videoId) {
+  const piped = PIPED_INSTANCES.map((base) => async () => {
+    const data = await withTimeout(nativeGetJson(`${base}/streams/${videoId}`), 8000);
+    return (data?.audioStreams ?? [])
+      .filter((s) => s.url)
+      .map((s) => ({ mimeType: s.mimeType ?? 'audio/webm', bitrate: s.bitrate ?? 0, url: s.url }));
+  });
+  const invidious = INVIDIOUS_INSTANCES.map((base) => async () => {
+    const data = await withTimeout(
+      nativeGetJson(`${base}/api/v1/videos/${videoId}?local=true`), 8000);
+    return (data?.adaptiveFormats ?? [])
+      .filter((f) => f.url && String(f.type || f.mimeType || '').startsWith('audio/'))
+      .map((f) => ({
+        mimeType: f.type || f.mimeType,
+        bitrate: parseInt(f.bitrate, 10) || 0,
+        url: f.url.startsWith('http') ? f.url : `${base}${f.url}`,
+      }));
+  });
+  return firstSuccess([...piped, ...invidious]);
 }
 
 function extractAudioFormats(playerData) {
@@ -1190,33 +1304,44 @@ export async function getStreamUrl(videoUrl, quality = 'bestaudio') {
     : videoUrl;
   if (!videoId) throw new Error('Invalid video URL');
 
+  // 1) yt-dlp (native). Handles YouTube's client/PO-token changes by self-updating.
+  if (hasNativeYtDlp()) {
+    try {
+      const fmt = quality === 'worstaudio'
+        ? 'worstaudio/worst'
+        : 'bestaudio[ext=m4a]/bestaudio/best';
+      const r = await ytdlpResolve(videoId, fmt);
+      return r.url;
+    } catch (err) {
+      console.warn('[YTM] yt-dlp failed, falling back to InnerTube:', err?.message || err);
+    }
+  }
+
+  // 2) Direct InnerTube clients + Piped/Invidious fallbacks.
   const cpn = generateCpn();
   const data = await fetchPlayerData(videoId);
   const status = data?.playabilityStatus?.status;
 
+  let audioFormats = [];
   if (status === 'OK') {
     const af = data?.streamingData?.adaptiveFormats ?? [];
-    let audioFormats = af.filter(f => f.mimeType?.startsWith('audio/') && f.url);
+    audioFormats = af.filter(f => f.mimeType?.startsWith('audio/') && f.url);
+  }
 
-    if (!audioFormats.length) {
-      console.log('[YTM] No direct audio URLs, trying Piped API…');
-      try {
-        const piped = await fetchPipedStreams(videoId);
-        audioFormats = (piped?.audioStreams ?? [])
-          .filter(s => s.url)
-          .map(s => ({ mimeType: s.mimeType ?? 'audio/webm', bitrate: s.bitrate ?? 0, url: s.url }));
-      } catch (e) {
-        console.error('[YTM] Piped API failed:', e);
-      }
-    }
+  if (!audioFormats.length) {
+    console.log('[YTM] No direct audio URLs, trying Piped/Invidious fallbacks…');
+    audioFormats = await fetchFallbackAudioFormats(videoId);
+  }
 
-    if (audioFormats.length) {
-      const sorted = quality === 'worstaudio'
-        ? [...audioFormats].sort((a, b) => (a.bitrate || 0) - (b.bitrate || 0))
-        : [...audioFormats].sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-      return appendCpn(sorted[0].url, cpn);
-    }
+  if (audioFormats.length) {
+    const sorted = quality === 'worstaudio'
+      ? [...audioFormats].sort((a, b) => (a.bitrate || 0) - (b.bitrate || 0))
+      : [...audioFormats].sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+    // cpn is only meaningful for googlevideo URLs
+    return /googlevideo\.com/.test(sorted[0].url) ? appendCpn(sorted[0].url, cpn) : sorted[0].url;
+  }
 
+  if (status === 'OK') {
     const muxed = (data?.streamingData?.formats ?? []).filter(f => f.url);
     if (muxed.length) return appendCpn(muxed[0].url, cpn);
   }
@@ -1229,6 +1354,21 @@ export async function getStreamUrl(videoUrl, quality = 'bestaudio') {
 
 export async function getVideoStreamUrl(videoId, quality = '720', premuxed = false) {
   await initSession();
+
+  if (hasNativeYtDlp()) {
+    try {
+      const h = parseInt(quality) || 720;
+      if (premuxed) {
+        const m = await ytdlpResolve(videoId, `best[height<=${h}][ext=mp4]/best[height<=${h}]/best`);
+        return { videoUrl: m.url, audioUrl: null };
+      }
+      const v = await ytdlpResolve(videoId, `bv*[height<=${h}][ext=mp4]/bv*[height<=${h}]/bv*`);
+      const a = await ytdlpResolve(videoId, 'bestaudio[ext=m4a]/bestaudio');
+      return { videoUrl: v.url, audioUrl: a.url };
+    } catch (err) {
+      console.warn('[YTM] yt-dlp video failed, falling back to InnerTube:', err?.message || err);
+    }
+  }
 
   let data = await fetchPlayerData(videoId);
   const height = parseInt(quality) || 720;

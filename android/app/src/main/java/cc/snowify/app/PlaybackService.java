@@ -10,6 +10,7 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
+import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -43,9 +44,12 @@ public class PlaybackService extends MediaSessionService {
         super.onCreate();
         instance = this;
 
-        DefaultHttpDataSource.Factory dsFactory = new DefaultHttpDataSource.Factory()
-            .setUserAgent(MainActivity.VR_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true);
+        // Created per request so the User-Agent matches the client that
+        // yt-dlp used to resolve the stream (MainActivity.streamUserAgent).
+        DataSource.Factory dsFactory = () -> new DefaultHttpDataSource.Factory()
+            .setUserAgent(MainActivity.streamUserAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .createDataSource();
 
         playerA = buildPlayer(dsFactory);
         playerB = buildPlayer(dsFactory);
@@ -83,7 +87,7 @@ public class PlaybackService extends MediaSessionService {
 
     // ─── Helpers ──────────────────────────────────────────────────────────
 
-    private ExoPlayer buildPlayer(DefaultHttpDataSource.Factory dsFactory) {
+    private ExoPlayer buildPlayer(DataSource.Factory dsFactory) {
         ExoPlayer player = new ExoPlayer.Builder(this)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(dsFactory))
             .build();
