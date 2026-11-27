@@ -1,0 +1,30 @@
+node_modules/
+dist/
+bin/
+.DS_Store
+*.log
+copilot-instructions.md
+plugins/*/
+# Track official local plugins (pushed to monorepo separately)
+!plugins/soundcloud-source/
+!plugins/spotify-metadata/
+build-dir/
+builddir/
+repo/
+update_locales.py
+
+# Android build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release/
+android/.idea/
+android/local.properties
+android/captures/
+
+# iOS build artifacts (future)
+ios/build/
+ios/Pods/
+ios/.xcode.env.local
+
+FIRESTORE_RULES_2_0.rules
