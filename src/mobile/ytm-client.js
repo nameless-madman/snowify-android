@@ -1193,8 +1193,15 @@ export async function getStreamUrl(videoUrl, quality = 'bestaudio') {
     if (muxed.length) return appendCpn(muxed[0].url, cpn);
   }
 
-  console.error('[YTM] Player response:', JSON.stringify(data?.playabilityStatus));
-  throw new Error(`No stream URLs found (status: ${data?.playabilityStatus?.status})`);
+  const playability = data?.playabilityStatus;
+  console.error('[YTM] Player response:', JSON.stringify(playability));
+  if (playability?.status === 'LOGIN_REQUIRED') {
+    throw new Error(
+      `YouTube requires account or anti-bot verification: ${playability?.reason || 'LOGIN_REQUIRED'}. ` +
+      'Snowify account sign-in is separate from YouTube sign-in.'
+    );
+  }
+  throw new Error(`No stream URLs found (status: ${playability?.status || 'UNKNOWN'})`);
 }
 
 // ─── Video stream URL ────────────────────────────────────────────────────
